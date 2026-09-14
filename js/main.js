@@ -3,11 +3,11 @@
 import { mPerDegLat, mPerDegLon, clamp } from './geo.js';
 import { DemCache } from './dem.js';
 import { TerrainMesh, scanAhead, clipmapPlan } from './mesh.js';
-import { Renderer } from './render.js';
+import { Renderer, MAX_RWY } from './render.js';
 import { Hud } from './hud.js';
 import { NavState, Simulator, GpsSource, DeviceAttitude, PRESETS } from './nav.js';
 import { SUMMITS, nearestSummit } from './summits.js';
-import { nearbyAirports } from './airports.js';
+import { nearbyAirports, nearbyRunways } from './airports.js';
 import { nearbyPlaces } from './places.js';
 
 const $ = id => document.getElementById(id);
@@ -132,7 +132,7 @@ function frame(t) {
     state.alt,
   ];
 
-  buildRunways(false);
+  updateRunways(mLat, mLon);
 
   renderer.taws = cfg.taws;
   renderer.grid = cfg.grid ? gridStepFor(cfg.range) : 0;
@@ -185,61 +185,21 @@ function applyStyle(s) {
     b.classList.toggle('on', b.dataset.style === s);
 }
 
-// --- runways drawn on the terrain (Garmin SVT / Dynon SynVis signature) -----
+// --- runways painted on the terrain (Garmin SVT / Dynon SynVis signature) ---
+//
+// The renderer paints them as decals in the terrain shader, so all that happens
+// here is picking the nearest few and putting their real surveyed ends into the
+// mesh frame. The candidate list is refreshed with the labels; the per-frame
+// part is a few dozen multiplies.
 
-let ovlKey = '';
-
-function buildRunways(force) {
-  // Keyed on the aircraft position (the mesh origin is now a fixed world base),
-  // rounded to ~1 km so this only regenerates as we actually travel.
-  const key = cfg.runways
-    ? state.lat.toFixed(2) + ',' + state.lon.toFixed(2) + ',' + cfg.range
-    : 'off';
-  if (!force && key === ovlKey) return;
-  ovlKey = key;
-
-  if (!cfg.runways) { renderer.setOverlay([], []); return; }
-
-  const mLat = mPerDegLat(mesh.origin.lat), mLon = mPerDegLon(mesh.origin.lat);
-  const tris = [], lines = [];
-  // Runway asphalt, and a bright edge outline so it reads at a distance.
-  // Mid grey, not near-black: a very dark fill reads as a hole punched in the
-  // terrain rather than as a runway, especially against TAWS yellow.
-  const SC = [0.34, 0.35, 0.37, 1], EC = [0.96, 0.97, 0.99, 1];
-
-  for (const { a } of nearbyAirports(state.lat, state.lon, Math.min(cfg.range, 45000))) {
-    const ex = (a.lo - mesh.origin.lon) * mLon;
-    const ey = (a.la - mesh.origin.lat) * mLat;
-    // Sit on whichever is higher, the DEM or the published field elevation, so
-    // the strip never sinks into a hillside; +6 m keeps it above the mesh.
-    let g = dem.sample(a.la, a.lo, 0);
-    if (!(g === g)) g = a.e;
-    const z = Math.max(g, a.e) + 6;   // curvature is applied in the shader
-
-    for (const r of a.r) {
-      const th = r.h * Math.PI / 180;
-      const dx = Math.sin(th), dy = Math.cos(th);      // along the runway
-      const px = Math.cos(th), py = -Math.sin(th);     // across it
-      const hl = r.l / 2, hw = (r.w || 45) / 2;
-      const c = [
-        [ex + dx * hl + px * hw, ey + dy * hl + py * hw],
-        [ex + dx * hl - px * hw, ey + dy * hl - py * hw],
-        [ex - dx * hl - px * hw, ey - dy * hl - py * hw],
-        [ex - dx * hl + px * hw, ey - dy * hl + py * hw],
-      ];
-      const V = (p, col) => { tris.push(p[0], p[1], z, col[0], col[1], col[2], col[3]); };
-      V(c[0], SC); V(c[1], SC); V(c[2], SC);
-      V(c[0], SC); V(c[2], SC); V(c[3], SC);
-      for (let i = 0; i < 4; i++) {
-        const p = c[i], q = c[(i + 1) % 4];
-        lines.push(p[0], p[1], z + 1, ...EC, q[0], q[1], z + 1, ...EC);
-      }
-      // Centreline.
-      lines.push(ex - dx * hl * 0.9, ey - dy * hl * 0.9, z + 1, ...EC,
-                 ex + dx * hl * 0.9, ey + dy * hl * 0.9, z + 1, ...EC);
-    }
-  }
-  renderer.setOverlay(tris, lines);
+function updateRunways(mLat, mLon) {
+  if (!cfg.runways) { renderer.setRunways([]); return; }
+  const o = mesh.origin;
+  renderer.setRunways(labelCache.runways.map(({ a: r }) => ({
+    ax: (r.lo1 - o.lon) * mLon, ay: (r.la1 - o.lat) * mLat,
+    bx: (r.lo2 - o.lon) * mLon, by: (r.la2 - o.lat) * mLat,
+    w: r.w, s: r.s, i1: r.i1, i2: r.i2, d1: r.d1, d2: r.d2,
+  })));
 }
 
 function airportLabels(eye, mLat, mLon) {
@@ -248,9 +208,9 @@ function airportLabels(eye, mLat, mLon) {
   const out = [];
   for (const { a, d } of labelCache.airports) {
     const ex = (a.lo - mesh.origin.lon) * mLon, ey = (a.la - mesh.origin.lat) * mLat;
-    let g = dem.sample(a.la, a.lo, 0);
-    if (!(g === g)) g = a.e;
-    const p = renderer.project(ex, ey, Math.max(g, a.e), {});
+    const g = dem.sample(a.la, a.lo, 0);
+    if (!(g === g)) continue;                       // no terrain here yet
+    const p = renderer.project(ex, ey, g, {});
     if (!p.visible) continue;
     if (p.x < -30 || p.x > hud.w + 30 || p.y < -20 || p.y > hud.h * 0.95) continue;
     out.push({ c: a.c, d, x: p.x, y: p.y, alpha: clamp(1.25 - d / maxR, 0.4, 1) });
@@ -263,7 +223,7 @@ function airportLabels(eye, mLat, mLon) {
 // cached: only the per-frame projection (a handful of multiplies each) has to
 // track attitude. Rescanning ~240 entries with hypot+sort every frame was pure
 // waste — the candidate set barely changes between frames.
-const labelCache = { t: -1e9, lat: 0, lon: 0, places: [], airports: [], summits: [] };
+const labelCache = { t: -1e9, lat: 0, lon: 0, places: [], airports: [], runways: [], summits: [] };
 
 function refreshLabelCandidates(now) {
   if (now - labelCache.t < 400 &&
@@ -274,6 +234,7 @@ function refreshLabelCandidates(now) {
   const maxP = Math.min(cfg.range, 60000);
   labelCache.places = nearbyPlaces(state.lat, state.lon, maxP).slice(0, 24);
   labelCache.airports = nearbyAirports(state.lat, state.lon, Math.min(cfg.range, 45000)).slice(0, 8);
+  labelCache.runways = nearbyRunways(state.lat, state.lon, Math.min(cfg.range, 45000)).slice(0, MAX_RWY);
 
   const maxS = Math.min(cfg.range * 1.12, 90000);
   const cl = Math.cos(state.lat * Math.PI / 180);
@@ -414,7 +375,7 @@ function buildUi() {
   $('taws').onchange = e => { cfg.taws = e.target.checked; };
   $('grid').onchange = e => { cfg.grid = e.target.checked; };
   $('summits').onchange = e => { cfg.summits = e.target.checked; };
-  $('runways').onchange = e => { cfg.runways = e.target.checked; buildRunways(true); };
+  $('runways').onchange = e => { cfg.runways = e.target.checked; };
   $('places').onchange = e => { cfg.places = e.target.checked; };
   $('hudOn').onchange = e => { hud.show = e.target.checked; };
   $('fov').oninput = e => { cfg.fov = +e.target.value; $('fovVal').textContent = cfg.fov + '°'; };

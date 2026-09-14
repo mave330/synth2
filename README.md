@@ -80,6 +80,17 @@ with the phone in airplane mode.
   hypsometric base tint by absolute elevation, hillshade from a fixed NW sun,
   a lat/lon reference grid, distance haze, logarithmic depth (60 m → 80 km in
   one pass), and TAWS red/amber banding by height **relative to the aircraft**.
+- **Runways** (`js/airports.js`, generated) — ~2,500 real runways for France
+  and its borders: surveyed end points from OpenStreetMap (`aeroway=runway`),
+  so length, true heading and parallel-runway spacing are real; designators,
+  widths and displaced thresholds from OurAirports. They are painted **inside
+  the terrain shader** as procedural decals, so they follow the actual ground
+  (no floating or z-fighting) and carry ICAO Annex 14 markings — threshold
+  stripes (count by width), designator with L/C/R, aiming point, touchdown
+  zone bars, dashed centreline, side stripes, displaced-threshold bar and
+  arrows — all box-filtered against the pixel footprint so they don't shimmer.
+  Grass strips get a mown-grass tint instead of paint. Regenerate with
+  `python3 tools/build_airports.py`.
 - **HUD** (`js/hud.js`) — a conformal PFD on a 2D canvas; the pitch ladder uses
   the same vertical FOV as the 3D scene, so ladder lines land on the terrain.
 - **Nav** (`js/nav.js`) — three interchangeable sources, all producing the same
@@ -97,6 +108,9 @@ Elevation © **IGN / Géoplateforme** — `ELEVATION.ELEVATIONGRIDCOVERAGE.HIGHR
 (RGE ALTI®) and `…SRTM3`, served from `https://data.geopf.fr/wms-r/wms`. Open
 licence (Etalab / public data), no account or key required. Please keep the
 attribution in the app.
+
+Runway geometry © **OpenStreetMap contributors** (ODbL); airport codes,
+designators and displaced thresholds from **OurAirports** (public domain).
 
 ## Tuning
 
