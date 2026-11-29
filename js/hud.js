@@ -13,6 +13,8 @@ const AMBER = '#ffcc33';
 const RED = '#ff4136';
 const CYAN = '#5fd6ff';
 const GREEN = '#61e26a';
+const MAG = '#ff5ce6';
+const VCOL = { hud: GREEN, cyan: CYAN, amber: AMBER, red: RED };
 
 export class Hud {
   constructor(canvas) {
@@ -50,14 +52,17 @@ export class Hud {
     this._ladder(s, opt);
     this._rollScale(s);
     this._aircraft();
-    this._fpm(s, opt);
     this._places(opt.places);
+    this._path(opt.path);
+    this._fpm(s, opt);
     this._airports(opt.airports);
     this._summits(opt.labels);
     this._speedTape(s);
     this._altTape(s);
     this._headingTape(s);
     this._dataBlock(s, opt);
+    this._dto(s, opt);
+    this._approachScales(opt.ap);
     this._overflying(opt.overflying);
     this._alert(opt);
   }
@@ -350,33 +355,231 @@ export class Hud {
 
   // --- flight path marker (velocity vector) -------------------------------
 
+  // Fighter-style energy cues (same as the ESP32 build):
+  //  * flight path marker: where the aircraft is GOING (true track, climb angle),
+  //    projected through the 3D camera so it sits on the terrain it will hit;
+  //  * acceleration chevron left of it: above the wings = gaining speed;
+  //  * on the approach: dashed -3 deg reference, speed bracket centred on VAPP
+  //    (marker HIGH in the bracket = fast), total-energy bar and a verdict.
   _fpm(s, opt) {
-    if (s.gs < 3) return;
+    if (s.gs < 3 || !opt.projDir) return;
     const gamma = Math.atan2(s.vs, Math.max(s.gs, 1)) * RAD;
-    // Angles of the velocity vector relative to the nose, in the display frame.
-    const dHead = ((s.track - s.heading + 540) % 360) - 180;
-    const dPitch = gamma - s.pitch;
-    if (Math.abs(dHead) > 45) return;
+    const p = opt.projDir(s.track, gamma);
+    if (!p.visible) return;
+    const ctx = this.ctx, u = this.u, w = this.w, h = this.h;
+    let x = p.x, y = p.y, pinned = false;
+    const x0 = 16 * u, x1 = w - 20 * u, y0 = h * 0.2, y1 = h * 0.74;
+    if (x < x0 || x > x1 || y < y0 || y > y1) {
+      x = clamp(x, x0, x1); y = clamp(y, y0, y1); pinned = true;
+    }
+    const col = pinned ? 'rgba(200,200,200,0.8)' : GREEN;
+    const ap = opt.ap && opt.ap.onApp ? opt.ap : null;
 
-    const ctx = this.ctx, u = this.u, cx = this.w / 2, cy = this.h / 2;
-    const r = -s.roll * DEG;
-    let x = this.pxPerRad * Math.tan(dHead * DEG);
-    let y = -this.pxPerRad * Math.tan(dPitch * DEG);
-    const rx = x * Math.cos(r) - y * Math.sin(r);
-    const ry = x * Math.sin(r) + y * Math.cos(r);
-    if (Math.abs(ry) > this.h * 0.42) return;
+    // -3 deg reference, either side of the marker's track
+    if (ap) {
+      const r = opt.projDir(s.track, -3);
+      if (r.visible) {
+        ctx.save(); ctx.translate(r.x, r.y); ctx.rotate(-s.roll * DEG);
+        ctx.strokeStyle = GREEN; ctx.lineWidth = Math.max(1.2, 0.3 * u);
+        ctx.setLineDash([2.2 * u, 1.6 * u]);
+        ctx.beginPath();
+        ctx.moveTo(-8 * u, 0); ctx.lineTo(-18 * u, 0);
+        ctx.moveTo(8 * u, 0); ctx.lineTo(18 * u, 0);
+        ctx.stroke(); ctx.setLineDash([]);
+        ctx.restore();
+      }
+    }
 
     ctx.save();
-    ctx.translate(cx + rx, cy + ry);
-    ctx.strokeStyle = GREEN; ctx.lineWidth = Math.max(1.2, 0.3 * u);
+    ctx.translate(x, y);
+    ctx.rotate(-s.roll * DEG);
+    ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = Math.max(1.4, 0.34 * u);
     const R = 1.8 * u;
     ctx.beginPath(); ctx.arc(0, 0, R, 0, 7); ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(-R, 0); ctx.lineTo(-R - 2.6 * u, 0);
-    ctx.moveTo(R, 0); ctx.lineTo(R + 2.6 * u, 0);
+    ctx.moveTo(-R, 0); ctx.lineTo(-R - 2.8 * u, 0);
+    ctx.moveTo(R, 0); ctx.lineTo(R + 2.8 * u, 0);
     ctx.moveTo(0, -R); ctx.lineTo(0, -R - 1.8 * u);
     ctx.stroke();
+
+    // acceleration chevron: dV/dt / g radians off the wings (up = gaining)
+    if (isFinite(s.acc)) {
+      const off = clamp(-s.acc / 9.80665 * this.pxPerRad, -8 * u, 8 * u);
+      ctx.beginPath();
+      ctx.moveTo(-R - 3.6 * u, off); ctx.lineTo(-R - 5.2 * u, off - 1.3 * u);
+      ctx.moveTo(-R - 3.6 * u, off); ctx.lineTo(-R - 5.2 * u, off + 1.3 * u);
+      ctx.stroke();
+    }
+
+    // speed bracket: centred on VAPP, +-10 kt fills it; fast = bracket drops
+    if (ap && isFinite(ap.dKt)) {
+      const dk = ap.dKt;
+      const cS = Math.abs(dk) <= 5 ? GREEN : dk > 0 ? AMBER : RED;
+      const c = -clamp(dk * 0.4 * u, -6 * u, 6 * u);
+      const bx = R + 4.2 * u, bh = 4 * u;
+      ctx.strokeStyle = cS; ctx.fillStyle = cS;
+      ctx.beginPath();
+      ctx.moveTo(bx - 1 * u, c - bh); ctx.lineTo(bx, c - bh); ctx.lineTo(bx, c + bh); ctx.lineTo(bx - 1 * u, c + bh);
+      ctx.stroke();
+      ctx.font = `700 ${(1.9 * u).toFixed(1)}px ui-monospace, Menlo, monospace`;
+      ctx.textAlign = 'left';
+      ctx.fillText((dk >= 0 ? '+' : '') + Math.round(dk), bx + 1 * u, c);
+    }
     ctx.restore();
+    ctx.font = `600 ${(2.6 * u).toFixed(1)}px ui-monospace, Menlo, monospace`;
+  }
+
+  // 3-degree path: hoops along the glide path and the extended centreline,
+  // already projected by main.js.
+  _path(path) {
+    if (!path) return;
+    const ctx = this.ctx, u = this.u;
+    ctx.save();
+    ctx.strokeStyle = MAG;
+    ctx.globalAlpha = 0.9;
+    ctx.lineWidth = Math.max(1, 0.22 * u);
+    ctx.setLineDash([1.4 * u, 1.4 * u]);
+    ctx.beginPath();
+    for (const l of path.centre) { ctx.moveTo(l[0], l[1]); ctx.lineTo(l[2], l[3]); }
+    ctx.stroke(); ctx.setLineDash([]);
+    for (const hp of path.hoops) {
+      ctx.lineWidth = Math.max(1, (hp.near ? 0.42 : 0.24) * u);
+      ctx.beginPath();
+      ctx.moveTo(hp.p[0], hp.p[1]);
+      for (let k = 2; k < 8; k += 2) ctx.lineTo(hp.p[k], hp.p[k + 1]);
+      ctx.closePath(); ctx.stroke();
+    }
+    if (path.wpt) {
+      const { x, y } = path.wpt, r = 1.4 * u;
+      ctx.lineWidth = Math.max(1.2, 0.3 * u);
+      ctx.beginPath();
+      ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y);
+      ctx.closePath(); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // DIRECT-TO readout (top centre) and the bearing pointer on the horizon.
+  _dto(s, opt) {
+    const ap = opt.ap;
+    if (!ap) return;
+    const ctx = this.ctx, u = this.u, w = this.w, h = this.h;
+    const metric = this.units === 'metric';
+    const dist = metric ? `${(ap.d / 1000).toFixed(1)}km` : `${(ap.d / 1852).toFixed(1)}NM`;
+    const brg = String(Math.round(ap.b) % 360).padStart(3, '0');
+    let ete = '--:--';
+    if (isFinite(ap.ete) && ap.ete < 6000) ete = `${Math.floor(ap.ete / 60)}:${String(Math.floor(ap.ete % 60)).padStart(2, '0')}`;
+
+    // top-left, under the menu buttons (the centre top is the roll scale)
+    ctx.textAlign = 'left';
+    ctx.font = `700 ${(2.6 * u).toFixed(1)}px ui-monospace, Menlo, monospace`;
+    const l1 = `${ap.code} ${brg}° ${dist}`;
+    const l2 = (ap.rwy ? `RWY ${ap.rwy}${ap.auto ? ' AUTO' : ''}  ` : '') + `ETE ${ete}`;
+    const w1 = ctx.measureText(l1).width;
+    ctx.font = `600 ${(2.0 * u).toFixed(1)}px ui-monospace, Menlo, monospace`;
+    const tw = Math.max(w1, ctx.measureText(l2).width) + 2.4 * u;
+    const tx = 2 * u, ty = 54;
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(tx, ty, tw, 6.8 * u);
+    ctx.strokeStyle = MAG; ctx.lineWidth = 1;
+    ctx.strokeRect(tx + 0.5, ty + 0.5, tw - 1, 6.8 * u - 1);
+    ctx.fillStyle = MAG;
+    ctx.fillText(l2, tx + 1.2 * u, ty + 5 * u);
+    ctx.font = `700 ${(2.6 * u).toFixed(1)}px ui-monospace, Menlo, monospace`;
+    ctx.fillText(l1, tx + 1.2 * u, ty + 2.1 * u);
+    ctx.textAlign = 'center';
+
+    // horizon pointer
+    if (opt.projDir) {
+      const p = opt.projDir(ap.b, 0);
+      const inside = p.visible && p.x > 4 * u && p.x < w - 4 * u && p.y > h * 0.15 && p.y < h * 0.8;
+      ctx.fillStyle = MAG;
+      if (inside) {
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y - 0.4 * u); ctx.lineTo(p.x - 1.6 * u, p.y - 3 * u); ctx.lineTo(p.x + 1.6 * u, p.y - 3 * u);
+        ctx.closePath(); ctx.fill();
+        ctx.font = `700 ${(1.9 * u).toFixed(1)}px ui-monospace, Menlo, monospace`;
+        ctx.fillText(`${ap.code} ${dist}`, p.x, p.y - 4.6 * u);
+      } else {
+        const side = diffDeg(ap.b, s.heading) >= 0 ? 1 : -1;
+        const x = side > 0 ? w - 17 * u : 15 * u, y = h * 0.3;
+        ctx.beginPath();
+        ctx.moveTo(x + side * 2.4 * u, y); ctx.lineTo(x, y - 1.6 * u); ctx.lineTo(x, y + 1.6 * u);
+        ctx.closePath(); ctx.fill();
+        ctx.font = `700 ${(1.9 * u).toFixed(1)}px ui-monospace, Menlo, monospace`;
+        ctx.textAlign = side > 0 ? 'right' : 'left';
+        ctx.fillText(`${ap.code} ${brg}°`, x - side * 1 * u, y);
+      }
+    }
+    ctx.font = `600 ${(2.6 * u).toFixed(1)}px ui-monospace, Menlo, monospace`;
+  }
+
+  // Glide path (left of the altitude tape), lateral scale (above the heading
+  // tape), total-energy bar (right of the speed tape) and the verdict.
+  _approachScales(ap) {
+    if (!ap || !ap.onApp) return;
+    const ctx = this.ctx, u = this.u, w = this.w, h = this.h;
+    const cy = h / 2, dot = 3.2 * u;
+    ctx.save();
+    ctx.lineWidth = Math.max(1, 0.22 * u);
+
+    // vertical: diamond BELOW centre = you are high (fly down to it)
+    const gx = w - 21 * u;
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.fillRect(gx - 2 * u, cy - 2.7 * dot, 4 * u, 5.4 * dot);
+    ctx.strokeStyle = WHITE;
+    for (let k = -2; k <= 2; k++) if (k) { ctx.beginPath(); ctx.arc(gx, cy + k * dot, 0.55 * u, 0, 7); ctx.stroke(); }
+    ctx.beginPath(); ctx.moveTo(gx - 1.4 * u, cy); ctx.lineTo(gx + 1.4 * u, cy); ctx.stroke();
+    const gyD = cy + ap.dotsV * dot;
+    ctx.fillStyle = MAG;
+    ctx.beginPath();
+    ctx.moveTo(gx, gyD - 1.4 * u); ctx.lineTo(gx + 1 * u, gyD); ctx.lineTo(gx, gyD + 1.4 * u); ctx.lineTo(gx - 1 * u, gyD);
+    ctx.closePath(); ctx.fill();
+    ctx.textAlign = 'center';
+    ctx.font = `700 ${(1.8 * u).toFixed(1)}px ui-monospace, Menlo, monospace`;
+    ctx.fillText('GP', gx, cy - 3.2 * dot);
+    const devFt = Math.round(ap.dev * 3.280839895 / 10) * 10;
+    ctx.fillText((devFt >= 0 ? '+' : '') + devFt + 'ft', gx, cy + 3.2 * dot);
+
+    // lateral: diamond moves the way to turn
+    const ly = h - 18 * u;
+    ctx.strokeStyle = WHITE;
+    for (let k = -2; k <= 2; k++) if (k) { ctx.beginPath(); ctx.arc(w / 2 + k * dot, ly, 0.55 * u, 0, 7); ctx.stroke(); }
+    ctx.beginPath(); ctx.moveTo(w / 2, ly - 1.4 * u); ctx.lineTo(w / 2, ly + 1.4 * u); ctx.stroke();
+    const lxD = w / 2 - ap.dotsL * dot;
+    ctx.fillStyle = MAG;
+    ctx.beginPath();
+    ctx.moveTo(lxD - 1.4 * u, ly); ctx.lineTo(lxD, ly - 1 * u); ctx.lineTo(lxD + 1.4 * u, ly); ctx.lineTo(lxD, ly + 1 * u);
+    ctx.closePath(); ctx.fill();
+
+    // total energy bar: +-200 ft full scale
+    if (isFinite(ap.eFt)) {
+      const ex = 17.5 * u, eh = 11 * u;
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(ex - 1.6 * u, cy - eh - 3.4 * u, 3.2 * u, 2 * eh + 3.6 * u);
+      ctx.strokeStyle = WHITE;
+      ctx.beginPath(); ctx.moveTo(ex - 1.2 * u, cy); ctx.lineTo(ex + 1.2 * u, cy);
+      for (const k of [-1, -0.5, 0.5, 1]) { ctx.moveTo(ex - 0.6 * u, cy + k * eh); ctx.lineTo(ex + 0.6 * u, cy + k * eh); }
+      ctx.stroke();
+      const bar = clamp(ap.eFt, -200, 200) / 200 * eh;
+      const cE = Math.abs(ap.eFt) <= 60 ? GREEN : ap.eFt > 0 ? AMBER : RED;
+      ctx.fillStyle = cE;
+      ctx.fillRect(ex - 0.5 * u, Math.min(cy, cy - bar), 1 * u, Math.abs(bar));
+      ctx.fillStyle = WHITE;
+      ctx.fillText('E', ex, cy - eh - 2 * u);
+    }
+
+    // verdict
+    if (ap.verdict) {
+      ctx.font = `800 ${(2.8 * u).toFixed(1)}px ui-monospace, Menlo, monospace`;
+      const t = ap.verdict.t, tw = ctx.measureText(t).width + 2.4 * u;
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(w / 2 - tw / 2, ly - 6.6 * u, tw, 3.8 * u);
+      ctx.fillStyle = VCOL[ap.verdict.c] || GREEN;
+      ctx.fillText(t, w / 2, ly - 4.7 * u);
+    }
+    ctx.restore();
+    ctx.font = `600 ${(2.6 * u).toFixed(1)}px ui-monospace, Menlo, monospace`;
   }
 
   // --- tapes ---------------------------------------------------------------
@@ -406,7 +609,8 @@ export class Hud {
   _speedTape(s) {
     const ctx = this.ctx, u = this.u, h = this.h;
     const metric = this.units === 'metric';
-    const v = s.gs * (metric ? KMH : KT);
+    const ias = isFinite(s.ias);
+    const v = (ias ? s.ias : s.gs) * (metric ? KMH : KT);
     const step = metric ? 20 : 10;
     const pxPerUnit = (2.4 * u) / step * 2;
     const x = 2 * u, tw = 12 * u, ty = h * 0.22, th = h * 0.56;
@@ -434,7 +638,19 @@ export class Hud {
     this._readout(x, ty + th / 2, tw + 1.5 * u, 5 * u, v.toFixed(0), WHITE);
     ctx.textAlign = 'center'; ctx.fillStyle = CYAN;
     ctx.font = `600 ${(2 * u).toFixed(1)}px ui-monospace, Menlo, monospace`;
-    ctx.fillText(metric ? 'km/h GS' : 'kt GS', x + tw / 2, ty - 1.8 * u);
+    ctx.fillText((metric ? 'km/h ' : 'kt ') + (ias ? 'IAS' : 'GS'), x + tw / 2, ty - 1.8 * u);
+    if (this.vapp && this.showVapp) {
+      ctx.fillStyle = GREEN;
+      ctx.fillText(`VAPP ${this.vapp}`, x + tw / 2, ty + th + 2 * u);
+      // VAPP bug on the tape
+      const vb = this.vapp * (metric ? KMH / KT : 1);
+      const yb = cy + (v - vb) * pxPerUnit;
+      if (yb > ty && yb < ty + th) {
+        ctx.strokeStyle = GREEN; ctx.lineWidth = Math.max(1.5, 0.4 * u);
+        ctx.beginPath(); ctx.moveTo(x + tw, yb); ctx.lineTo(x + tw + 1.6 * u, yb - 1 * u);
+        ctx.lineTo(x + tw + 1.6 * u, yb + 1 * u); ctx.closePath(); ctx.stroke();
+      }
+    }
     ctx.font = `600 ${(2.6 * u).toFixed(1)}px ui-monospace, Menlo, monospace`;
   }
 

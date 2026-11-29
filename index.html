@@ -28,6 +28,7 @@
 
   <div id="topbar">
     <button id="menuBtn" class="icon">☰</button>
+    <button id="dtoBtn" class="icon dto" title="Direct to">D<span>→</span></button>
     <div id="stat">starting…</div>
   </div>
 
@@ -43,7 +44,9 @@
       <button data-mode="sim" class="on">Simulator</button>
       <button data-mode="gps">GPS</button>
       <button data-mode="ar">GPS + IMU</button>
+      <button data-mode="msfs">MSFS</button>
     </div>
+    <p class="fine hidden" id="msfsHint"></p>
     <button id="useHere" class="wide hidden">Jump to my location ▸</button>
 
     <div id="simControls2">
@@ -139,6 +142,28 @@
 
       <button id="dlGo" class="wide">Download</button>
       <button id="dlClose" class="wide ghost">Close</button>
+    </div>
+  </div>
+
+  <!-- DIRECT-TO -->
+  <div id="dto" class="modal">
+    <div class="card modal-card">
+      <h2 id="dtoTitle">Direct to</h2>
+      <input id="dtoQ" type="search" placeholder="Search ICAO code or name" autocomplete="off" autocapitalize="characters">
+      <div id="dtoList" class="list"></div>
+      <div id="dtoRwys" class="list hidden"></div>
+
+      <label class="lbl">Approach speed (VAPP)</label>
+      <div class="seg vapp">
+        <button data-vapp="-5">−5</button><button data-vapp="-1">−1</button>
+        <span id="vappVal">65 kt</span>
+        <button data-vapp="1">+1</button><button data-vapp="5">+5</button>
+      </div>
+      <p class="fine">The speed you want over the threshold. The energy cues on
+        the approach compare your speed and height with it.</p>
+
+      <button id="dtoClear" class="wide ghost">Clear destination</button>
+      <button id="dtoClose" class="wide ghost">Close</button>
     </div>
   </div>
 

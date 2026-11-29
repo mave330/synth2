@@ -21,6 +21,7 @@ export class NavState {
     this.alt = 3200;                          // m MSL
     this.heading = 160; this.pitch = -3; this.roll = 0;
     this.track = 160; this.gs = 55; this.vs = 0;
+    this.ias = NaN; this.acc = 0;            // m/s indicated (NaN = unknown), m/s^2
     this.accuracy = NaN; this.fixAge = Infinity; this.source = 'sim';
   }
 }
@@ -37,6 +38,9 @@ export const PRESETS = [
   // green/tan terrain with only the summits in TAWS amber/red), while still low
   // enough that relief mode shows tan slopes rising to the snow.
   { name: 'Mont Blanc',   lat: 45.9200, lon: 6.8700,  alt: 3300, hdg: 184, gs: 55 },
+  // 6 km final for Lyon Corbas 36L on the 3-degree path (65 kt), to try the
+  // DIRECT-TO and energy cues: the preset selects LFHJ as the destination.
+  { name: 'Final LFHJ 36L (Lyon Corbas)', lat: 45.5948, lon: 4.91163, alt: 528, hdg: 0, gs: 33, dto: 'LFHJ' },
   // Lined up on Courchevel's altiport (LFLJ) from the north-east: the classic
   // SVT shot — a runway on a shelf with terrain all around it.
   { name: 'Approach Courchevel', lat: 45.4300, lon: 6.6750, alt: 2450, hdg: 220, gs: 50 },

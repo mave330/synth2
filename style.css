@@ -110,3 +110,21 @@ input[type=range]{width:100%;accent-color:var(--accent);margin:2px 0}
   #stick{height:52%}
   .card h1{font-size:30px}
 }
+
+/* DIRECT-TO */
+.icon.dto{font-weight:800;color:#ff5ce6;letter-spacing:-1px}
+.icon.dto span{font-size:.9em}
+.icon.dto.on{background:rgba(255,92,230,.22);border-color:#ff5ce6}
+#dtoQ{width:100%;box-sizing:border-box;margin:12px 0 8px;padding:11px;border-radius:9px;font-size:16px;
+  background:rgba(255,255,255,.06);border:1px solid var(--line);color:var(--ink)}
+.list{display:flex;flex-direction:column;gap:5px;max-height:42vh;overflow-y:auto}
+.list button{display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left;
+  padding:10px 11px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.04);
+  color:var(--ink);font:inherit;font-size:14px;cursor:pointer}
+.list button:active{transform:scale(.99)}
+.list button.on{border-color:#ff5ce6;background:rgba(255,92,230,.14)}
+.list b{color:#ff5ce6;font-family:ui-monospace,Menlo,monospace;min-width:4.4em;display:inline-block}
+.list .nm{color:var(--dim);font-family:ui-monospace,Menlo,monospace;font-size:12.5px;white-space:nowrap}
+.list .name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seg.vapp{align-items:center}
+.seg.vapp span{flex:1.4;text-align:center;font:700 18px ui-monospace,Menlo,monospace;color:#61e26a}

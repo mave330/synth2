@@ -9,6 +9,8 @@ import { NavState, Simulator, GpsSource, DeviceAttitude, PRESETS } from './nav.j
 import { SUMMITS, nearestSummit } from './summits.js';
 import { nearbyAirports, nearbyRunways } from './airports.js';
 import { nearbyPlaces } from './places.js';
+import { MsfsSource, feedUrl } from './msfs.js';
+import { Approach, listFields, PATH_LEN, GP_TCH, GP_DEG } from './approach.js';
 
 const $ = id => document.getElementById(id);
 
@@ -20,7 +22,7 @@ const QUALITY = {
 };
 
 const cfg = {
-  mode: 'sim',            // sim | gps | ar
+  mode: 'sim',            // sim | gps | ar | msfs
   range: 45000,
   quality: 'med',
   units: 'aero',
@@ -38,6 +40,11 @@ const state = new NavState();
 const sim = new Simulator(state);
 const gps = new GpsSource();
 const dev = new DeviceAttitude();
+const msfs = new MsfsSource();
+const approach = new Approach();
+const ground = (la, lo) => dem.sample(la, lo, 0);
+let modePicked = false;            // the user chose a mode: do not auto-switch to MSFS
+let accPrev = null, prevLat = NaN, prevLon = NaN;
 
 let renderer, hud, mesh;
 let running = false, lastT = 0;
@@ -114,10 +121,30 @@ function frame(t) {
 
   if (cfg.mode === 'sim') {
     sim.update(dt, dem);
+    state.ias = NaN;
+  } else if (cfg.mode === 'msfs') {
+    msfs.apply(state, ground);
   } else {
     gps.apply(state);
+    state.ias = NaN;
     if (cfg.mode === 'ar') dev.apply(state);
   }
+  // Acceleration for the energy chevron. The MSFS feed supplies its own (from
+  // IAS); otherwise from ground speed over quarter-second windows.
+  if (cfg.mode !== 'msfs') {
+    if (!accPrev) accPrev = { v: state.gs, t };
+    else if (t - accPrev.t >= 250) {
+      const a = (state.gs - accPrev.v) / ((t - accPrev.t) / 1000);
+      state.acc = (state.acc || 0) + (clamp(a, -5, 5) - (state.acc || 0)) * 0.35;
+      accPrev = { v: state.gs, t };
+    }
+  }
+  // A jump of kilometres in one frame (feed connected, preset, teleport in the
+  // sim): rebuild the terrain around the new position at once.
+  if (isFinite(prevLat) && (Math.abs(state.lat - prevLat) > 0.03 || Math.abs(state.lon - prevLon) > 0.04)) {
+    mesh.origin.valid = false; rebuildQueued = true; preload();
+  }
+  prevLat = state.lat; prevLon = state.lon;
 
   dem.center.lat = state.lat; dem.center.lon = state.lon;
   maybeRebuild();
@@ -143,22 +170,75 @@ function frame(t) {
                 { lat0: mesh.origin.lat, lon0: mesh.origin.lon, mLat, mLon },
                 cfg.range);
 
+  const ap = approach.update(state, ground);
+  const projDir = (trkDeg, elevDeg) => {
+    const tr = trkDeg * Math.PI / 180, el = elevDeg * Math.PI / 180;
+    return renderer.project(eye[0] + Math.sin(tr) * Math.cos(el) * 3000,
+                            eye[1] + Math.cos(tr) * Math.cos(el) * 3000,
+                            eye[2] + Math.sin(el) * 3000, {});
+  };
+
   const labels = cfg.summits ? summitLabels(eye, mLat, mLon) : null;
   const of = nearestSummit(state.lat, state.lon, 2500);
 
   hud.units = cfg.units;
+  hud.vapp = approach.vapp;
+  hud.showVapp = !!(ap && ap.onApp);
   hud.draw(state, {
+    ap, projDir, path: ap ? pathGeometry(ap, mLat, mLon) : null,
     fovDeg: cfg.fov, agl: aglNow, alert, labels,
     airports: airportLabels(eye, mLat, mLon),
     places: placeLabels(eye, mLat, mLon),
     zeroPitchHeadings: cfg.style === 'aviation',
     overflying: cfg.summits && of ? of.summit : null,
     status: cfg.mode === 'sim' ? 'SIM'
+      : cfg.mode === 'msfs' ? (msfs.fresh ? (state.paused ? 'MSFS PAUSED' : 'MSFS') : 'MSFS: NO DATA')
       : (gps.ok ? (cfg.mode === 'ar' ? 'GPS+IMU' : 'GPS') : 'NO FIX'),
   });
 
   frames++;
   if (t - fpsT > 1000) { fps = frames * 1000 / (t - fpsT); frames = 0; fpsT = t; updateStatus(); }
+}
+
+// The 3-degree path in screen space: hoops every 500 m along the glide path
+// (the next few drawn heavier) and the extended centreline on the ground,
+// plus a diamond on the target. Same geometry as drawPathScene() on the ESP32.
+function pathGeometry(ap, mLat, mLon) {
+  const o = mesh.origin, out = { hoops: [], centre: [], wpt: null };
+  const tx = (ap.tlon - o.lon) * mLon, ty = (ap.tlat - o.lat) * mLat;
+  const tmp = {};
+  const gAt = (x, y) => ground(o.lat + y / mLat, o.lon + x / mLon);
+  const g0 = isFinite(ap.tElev) ? ap.tElev : gAt(tx, ty);
+  if (g0 === g0) {
+    const p = renderer.project(tx, ty, g0 + 2, tmp);
+    if (p.visible) out.wpt = { x: p.x, y: p.y };
+  }
+  const e = ap.end;
+  if (!e || !ap.showPath || !(g0 === g0)) return out;
+  const lx = e.lx, ly = e.ly, rx = ly, ry = -lx, tg = Math.tan(GP_DEG * Math.PI / 180);
+  const ad = isFinite(ap.ad) ? ap.ad : ap.d;
+
+  for (let d0 = 0; d0 < PATH_LEN; d0 += 1000) {
+    const x0 = tx - lx * d0, y0 = ty - ly * d0, x1 = tx - lx * (d0 + 500), y1 = ty - ly * (d0 + 500);
+    const h0 = gAt(x0, y0), h1 = gAt(x1, y1);
+    if (!(h0 === h0 && h1 === h1)) continue;
+    const a = renderer.project(x0, y0, h0 + 2, {}), b = renderer.project(x1, y1, h1 + 2, {});
+    if (a.visible && b.visible) out.centre.push([a.x, a.y, b.x, b.y]);
+  }
+  for (let hd = PATH_LEN; hd >= 300; hd -= 500) {
+    if (hd > ad - 400) continue;                    // behind us, or about to fill the screen
+    const cx = tx - lx * hd, cy = ty - ly * hd, cz = g0 + GP_TCH + hd * tg;
+    const w = 30 + 0.03 * hd, hh = 0.5 * w;
+    const pts = [];
+    let ok = true;
+    for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const p = renderer.project(cx + rx * sx * w / 2, cy + ry * sx * w / 2, cz + sz * hh / 2, tmp);
+      if (!p.visible) { ok = false; break; }
+      pts.push(p.x, p.y);
+    }
+    if (ok) out.hoops.push({ p: pts, near: ad - hd < 2500 });
+  }
+  return out;
 }
 
 function gridStepFor(range) {
@@ -315,9 +395,19 @@ function updateStatus() {
 }
 
 function setMode(m) {
+  if (m === 'msfs' && !feedUrl()) {
+    const h = $('msfsHint');
+    h.classList.remove('hidden');
+    h.innerHTML = 'MSFS needs the copy of this app served by the PC bridge: ' +
+      'run the bridge on the sim PC, then open <b>http://&lt;PC address&gt;:8780</b> ' +
+      'on this phone (same WiFi). The bridge window prints the address.';
+    alertBox('Open the app from the bridge address to use MSFS');
+    return;
+  }
   cfg.mode = m;
   $('simControls').classList.toggle('hidden', m !== 'sim');
-  if (m === 'sim') { gps.stop(); dev.stop(); }
+  if (m === 'msfs') { gps.stop(); dev.stop(); msfs.start(feedUrl()); }
+  else if (m === 'sim') { gps.stop(); dev.stop(); }
   else {
     gps.start();
     if (m === 'ar') dev.start(); else dev.stop();
@@ -335,6 +425,7 @@ function buildUi() {
   sel.onchange = () => {
     const p = PRESETS[+sel.value];
     sim.load(p); mesh.origin.valid = false; rebuildQueued = true; preload();
+    if (p.dto) { approach.set(p.dto); $('dtoBtn').classList.add('on'); }
   };
 
   $('menuBtn').onclick = () => $('panel').classList.toggle('open');
@@ -346,6 +437,7 @@ function buildUi() {
         const ok = await DeviceAttitude.requestPermission();
         if (!ok) { alertBox('Motion access was declined — AR mode needs it.'); return; }
       }
+      modePicked = true;
       setMode(b.dataset.mode);
     };
 
@@ -396,6 +488,61 @@ function buildUi() {
   };
 
   applyStyle(cfg.style);          // sync renderer + controls to the default look
+  buildDtoUi();
+}
+
+// --- DIRECT-TO menu ------------------------------------------------------------
+
+function buildDtoUi() {
+  const list = $('dtoList'), rw = $('dtoRwys'), q = $('dtoQ');
+  const fmtD = d => cfg.units === 'metric' ? `${(d / 1000).toFixed(0)} km` : `${(d / 1852).toFixed(1)} NM`;
+
+  const showFields = () => {
+    $('dtoTitle').textContent = 'Direct to';
+    rw.classList.add('hidden'); list.classList.remove('hidden'); q.classList.remove('hidden');
+    list.innerHTML = '';
+    for (const f of listFields(state.lat, state.lon, q.value, q.value ? 30 : 15)) {
+      const b = document.createElement('button');
+      if (approach.field && approach.field.c === f.a.c) b.classList.add('on');
+      b.innerHTML = `<b>${f.a.c}</b><span class="name"></span>` +
+        `<span class="nm">${fmtD(f.d)} ${String(Math.round(f.b) % 360).padStart(3, '0')}°</span>`;
+      b.querySelector('.name').textContent = f.a.n;
+      b.onclick = () => showRunways(f.a);
+      list.appendChild(b);
+    }
+    if (!list.children.length) list.innerHTML = '<p class="fine">No airfield matches.</p>';
+  };
+
+  const showRunways = a => {
+    approach.set(a.c);                       // AUTO straight away; a runway can be pinned below
+    $('dtoTitle').textContent = `${a.c} — choose runway`;
+    list.classList.add('hidden'); q.classList.add('hidden'); rw.classList.remove('hidden');
+    rw.innerHTML = '';
+    const add = (label, sub, fn, on) => {
+      const b = document.createElement('button');
+      if (on) b.classList.add('on');
+      b.innerHTML = `<b>${label}</b><span class="name">${sub}</span>`;
+      b.onclick = fn; rw.appendChild(b);
+    };
+    add('AUTO', 'best lined-up runway, locks inside 12 km', () => done(), true);
+    approach.ends.forEach((e, i) => add(`RWY ${e.desig}`,
+      `${Math.round(e.len)} m · ${Math.round(e.hdg)}°T${e.soft ? ' · grass' : ''}`,
+      () => { approach.set(a.c, i); done(); }));
+    if (!approach.ends.length) rw.insertAdjacentHTML('beforeend', '<p class="fine">No runway data for this field: bearing and distance only.</p>');
+    add('‹ BACK', 'other airfields', () => showFields());
+  };
+
+  const done = () => { $('dto').classList.remove('open'); syncBtn(); };
+  const syncBtn = () => $('dtoBtn').classList.toggle('on', !!approach.field);
+  const syncVapp = () => { $('vappVal').textContent = `${approach.vapp} kt`; };
+
+  $('dtoBtn').onclick = () => { q.value = ''; showFields(); syncVapp(); $('dto').classList.add('open'); };
+  q.oninput = showFields;
+  $('dtoClose').onclick = () => $('dto').classList.remove('open');
+  $('dtoClear').onclick = () => { approach.clear(); done(); };
+  for (const b of document.querySelectorAll('[data-vapp]'))
+    b.onclick = () => { approach.setVapp(approach.vapp + +b.dataset.vapp); syncVapp(); };
+  syncVapp();
 }
 
 // --- offline terrain download ----------------------------------------------
@@ -570,9 +717,17 @@ async function boot() {
   makeMesh();
   preload();
   setMode('sim');
+  // Served by the PC bridge: listen for the sim straight away, and switch to
+  // it on the first sample unless the user has picked a mode meanwhile.
+  if (feedUrl()) {
+    msfs.onFirst = () => {
+      if (!modePicked && cfg.mode === 'sim') { setMode('msfs'); alertBox('MSFS connected'); }
+    };
+    msfs.start(feedUrl());
+  }
   // Console handle for debugging (and for cross-checking the ESP32 port against
   // this reference implementation).
-  window.SV = { cfg, state, sim, dem, get mesh() { return mesh; }, renderer, hud };
+  window.SV = { cfg, state, sim, dem, get mesh() { return mesh; }, renderer, hud, msfs, approach };
   running = true;
   requestAnimationFrame(frame);
 }
