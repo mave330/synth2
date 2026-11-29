@@ -149,6 +149,11 @@ export class DemCache {
       }
       if (l === level) this._want(level, lon, lat);
     }
+    // Nothing at any level: ask for the coarsest tile too. One of those covers
+    // ~140 km, so a rough stand-in arrives almost at once and the mesh never
+    // has to invent heights (it used to copy the last known one, which drew
+    // flat grey shelves with a cliff edge while IGN was throttling us).
+    if (level < MAX_LEVEL) this._want(MAX_LEVEL, lon, lat);
     return NaN;
   }
 
@@ -258,6 +263,9 @@ export class DemCache {
       const td = LEVEL_DEG[q.level];
       const dy = (q.ty + 0.5) * td - c.lat, dx = (q.tx + 0.5) * td - c.lon;
       q.d = dx * dx + dy * dy + q.level * 0.02;
+      // The coarsest level goes first, always: it is the stand-in for every
+      // hole, and only a handful of its tiles cover the whole view.
+      if (q.level === MAX_LEVEL) q.d -= 1e6;
     }
     this.queue.sort((a, b) => b.d - a.d);
     this._sortLat = c.lat; this._sortLon = c.lon;
