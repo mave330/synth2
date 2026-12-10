@@ -3,7 +3,8 @@
 // Same logic as the ESP32 build (esp32_synthvis.ino: updateDest, drawNavHud,
 // drawEnergyHud), so both displays agree on the numbers:
 //   * pick an airfield; the landing runway is chosen automatically (the end
-//     best lined up with the bearing to it) and locked inside 12 km, or pinned
+//     best lined up with the bearing to it, or into a 5 kt+ wind) and locked
+//     inside 12 km, or pinned
 //   * 3-degree path from the threshold + 15 m (50 ft) crossing height
 //   * vertical: 1 dot = 0.7 deg, never less than 10 m; lateral 1 dot = 1.25 deg
 //   * total energy as a height: path deviation + (V^2 - Vapp^2) / 2g
@@ -153,7 +154,11 @@ export class Approach {
         let best = 1e9;
         this.ends.forEach((e, i) => {
           const { b } = this._rb(s.lat, s.lon, e.lat, e.lon);
-          const score = Math.abs(diffDeg(e.hdg, b)) - e.len * 0.002;
+          let score = Math.abs(diffDeg(e.hdg, b)) - e.len * 0.002;
+          // with 5 kt or more of wind, land into it: 20 points per kt of
+          // headwind outweighs any arrival direction (max 180)
+          const w = s.wind;
+          if (w && s.source === 'msfs' && w.kt >= 5) score -= 20 * w.kt * Math.cos((w.dir - e.hdg) * DEG);
           if (score < best) { best = score; this.rw = i; }
         });
         const e = this.ends[this.rw];

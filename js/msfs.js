@@ -5,7 +5,7 @@
 // the same lines the ESP32 boards get over UDP:
 //
 //   $AH,pitch,roll,hdg,ias,gs,alt,vs,qnh,agl,ong,lat,lon,track,paused,
-//       winddir,windkt,galt*CK
+//       winddir,windkt,galt[,magvar]*CK
 //
 // Conversions mirror flySimFeed() in the ESP32 sketch: the wire's bank is
 // positive LEFT wing down (NavState wants right wing down), heading and track
@@ -64,10 +64,12 @@ export class MsfsSource {
       pitch: n(1), roll: n(2), hdg: n(3), ias: n(4), gs: n(5), vs: n(7),
       agl: n(9), ong: n(10) === 1, lat: n(11), lon: n(12), trk: n(13),
       paused: n(14) === 1, wdir: n(15), wkt: n(16), galt: n(17),
+      mv: p.length > 18 && p[18] !== '' ? n(18) : NaN,   // sim's own variation, newer bridges
     };
     if (!isFinite(f.lat) || !isFinite(f.lon) || (f.lat === 0 && f.lon === 0)) return;
     const now = performance.now();
-    this._learnVariation(f, now);
+    if (isFinite(f.mv)) { this.magVar = f.mv; this._lv = null; }   // exact, nothing to learn
+    else this._learnVariation(f, now);
 
     // acceleration along the flight path, from IAS, over >= 0.25 s windows
     if (!this._a0) this._a0 = { v: f.ias, t: now };
