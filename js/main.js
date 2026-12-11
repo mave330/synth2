@@ -2,6 +2,7 @@
 
 import { mPerDegLat, mPerDegLon, clamp } from './geo.js';
 import { DemCache } from './dem.js';
+import { WaterCache } from './water.js';
 import { TerrainMesh, scanAhead, clipmapPlan } from './mesh.js';
 import { Renderer, MAX_RWY } from './render.js';
 import { Hud } from './hud.js';
@@ -36,6 +37,8 @@ const cfg = {
 };
 
 const dem = new DemCache();
+const water = new WaterCache();
+water.busy = () => dem.inflight > 0 || dem.queue.length > 0 || Date.now() < dem._cooldownUntil;
 const state = new NavState();
 const sim = new Simulator(state);
 const gps = new GpsSource();
@@ -59,6 +62,7 @@ let fps = 0, frames = 0, fpsT = 0;
 function makeMesh() {
   const q = QUALITY[cfg.quality];
   mesh = new TerrainMesh(q.cells, q.s0, cfg.range);
+  mesh.waterSrc = water;
   mesh.rebuild(dem, state.lat, state.lon, true);
   renderer.upload(mesh, true);
   rebuildQueued = false;
@@ -77,6 +81,12 @@ function maybeRebuild() {
 
 // New DEM data means the mesh is stale — but don't rebuild more than a few
 // times a second while a burst of tiles lands.
+// Rivers and lakes (IGN hydrography): new water tiles also refresh the mesh.
+water.onTile = () => {
+  const now = performance.now();
+  if (now - lastTileRebuild > 250) { lastTileRebuild = now; rebuildQueued = true; }
+};
+
 dem.onTile = () => {
   const now = performance.now();
   if (now - lastTileRebuild > 250) { lastTileRebuild = now; rebuildQueued = true; }
@@ -88,6 +98,7 @@ dem.onTile = () => {
  * rings — important now that level 0 is ~17 m data.
  */
 function preload() {
+  water.request(state.lat, state.lon);
   return mesh ? mesh.prefetch(dem, state.lat, state.lon) : 0;
 }
 
@@ -150,7 +161,7 @@ function frame(t) {
   maybeRebuild();
   refreshLabelCandidates(t);
 
-  if (t - lastScan > 500) { lastScan = t; updateAlert(); }
+  if (t - lastScan > 500) { lastScan = t; updateAlert(); water.request(state.lat, state.lon); }
 
   const mLat = mPerDegLat(mesh.origin.lat), mLon = mPerDegLon(mesh.origin.lat);
   const eye = [
@@ -727,7 +738,7 @@ async function boot() {
   }
   // Console handle for debugging (and for cross-checking the ESP32 port against
   // this reference implementation).
-  window.SV = { cfg, state, sim, dem, get mesh() { return mesh; }, renderer, hud, msfs, approach };
+  window.SV = { cfg, state, sim, dem, water, get mesh() { return mesh; }, renderer, hud, msfs, approach };
   running = true;
   requestAnimationFrame(frame);
 }

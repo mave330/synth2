@@ -72,6 +72,10 @@ export class TerrainMesh {
     // one repeated value), while real ground — even flat farmland — varies by
     // decimetres. That makes "exactly level" a dependable water mask.
     this.water = new Float32Array(this.vertCount);
+    // Rivers and lakes from IGN's hydrography map (water.js), when set: a river
+    // slopes, so the level-surface test above never finds one.
+    this.waterSrc = null;
+    this._wext = new Float32Array(this.vertCount);
     this._cx = new Float64Array(this.L);
     this._cy = new Float64Array(this.L);
 
@@ -214,7 +218,7 @@ export class TerrainMesh {
     if (!(seed === seed)) seed = (this._seed !== undefined ? this._seed : 0);
     this._seed = seed;
 
-    const P = this.positions, VPL = this.VPL;
+    const P = this.positions, VPL = this.VPL, WS = this.waterSrc;
     for (let k = 0; k < L; k++) {
       if (!dirty[k]) continue;
       const sk = this.s0 * (1 << k), dl = this._demLevel(k);
@@ -247,6 +251,12 @@ export class TerrainMesh {
           }
           const o = (k * VPL + j * (m + 1) + i) * 3;
           P[o] = lx; P[o + 1] = ly; P[o + 2] = h;
+          if (WS) {
+            // In coarse cells a river is only a fraction of the cell: boost it
+            // so it stays a continuous (paler) line rather than fading out.
+            const f = WS.sample(latv, lonv, sk);
+            this._wext[o / 3] = sk > 60 ? Math.min(1, f * 2) : f;
+          }
         }
       }
       this._computeWater(k);
@@ -272,7 +282,8 @@ export class TerrainMesh {
         const h = at(i, j);
         const flat = Math.abs(at(im, j) - h) <= TOL && Math.abs(at(ip, j) - h) <= TOL &&
                      Math.abs(at(i, jm) - h) <= TOL && Math.abs(at(i, jp) - h) <= TOL;
-        W[k * VPL + j * (m + 1) + i] = flat ? 1 : 0;
+        const o = k * VPL + j * (m + 1) + i;
+        W[o] = flat ? 1 : (this.waterSrc ? this._wext[o] : 0);
       }
     }
   }
